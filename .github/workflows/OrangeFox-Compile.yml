@@ -76,7 +76,8 @@ jobs:
 
     - name: Build Environment
       run: |
-        sudo apt install aria2 linux-modules-extra-$(uname -r) zram-tools -y
+        sudo apt install aria2 zram-tools -y
+        sudo apt install linux-modules-extra-$(uname -r) -y || true
         git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master
         cd scripts
         sudo bash setup/android_build_env.sh

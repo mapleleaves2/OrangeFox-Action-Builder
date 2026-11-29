@@ -235,6 +235,20 @@ jobs:
         fi
         echo "DEVICE_TREE_URL=${DEVICE_TREE_URL}" >> $GITHUB_ENV
 
+    - name: Collect build outputs (vendorboot target fix)
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/out/target/product/${{ inputs.DEVICE_NAME }}
+        echo "=== out/ contents ==="
+        ls -la *.img *.zip 2>/dev/null || echo "no img/zip found"
+        for f in recovery.img vendor_boot.img boot.img dtbo.img; do
+          if [ -f "$f" ]; then
+            base="${f%.img}"
+            cp -f "$f" "OrangeFox-${BUILD_DATE}-Unofficial-${{ inputs.DEVICE_NAME }}-${base}.img"
+          fi
+        done
+        echo "=== renamed ==="
+        ls -la OrangeFox* 2>/dev/null || echo "nothing to upload"
+
     - name: Upload to Release
       uses: softprops/action-gh-release@master
       with:

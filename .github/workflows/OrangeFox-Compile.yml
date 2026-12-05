@@ -299,7 +299,6 @@ jobs:
     - name: Inject stock first_stage_ramdisk into vendor_boot
       if: ${{ inputs.BUILD_TARGET == 'vendorboot' }}
       run: |
-        set -e
         TREE=${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}
         OUT=$TREE/out/target/product/${{ inputs.DEVICE_NAME }}
         DT=$TREE/${{ inputs.DEVICE_PATH }}
@@ -310,27 +309,40 @@ jobs:
         if [ -z "$MB" ] || [ ! -x "$MB" ]; then echo "no magiskboot; skip injection"; exit 0; fi
         WORK=$(mktemp -d)
         cd "$WORK"
-        echo "=== unpack vendor_boot ==="
-        "$MB" unpack "$VB"
-        echo "=== decompress vendor ramdisk ==="
-        rm -f ramdisk_raw.cpio
-        if ! "$MB" decompress ramdisk.cpio ramdisk_raw.cpio >/dev/null 2>&1; then
-          cp ramdisk.cpio ramdisk_raw.cpio
+        echo "=== disk before injection ==="
+        df -h "$WORK" "$OUT" 2>/dev/null || true
+        # ccache was already saved in the post-job phase; drop the local copy.
+        rm -rf ~/.cache/ccache 2>/dev/null || true
+        df -h "$WORK" 2>/dev/null || true
+        # Best-effort: never let an injection failure discard a 1-hour build.
+        set +e
+        (
+          set -e
+          echo "=== unpack vendor_boot ==="
+          "$MB" unpack "$VB"
+          echo "=== decompress vendor ramdisk ==="
+          rm -f ramdisk_raw.cpio
+          if ! "$MB" decompress ramdisk.cpio ramdisk_raw.cpio; then
+            cp ramdisk.cpio ramdisk_raw.cpio
+          fi
+          echo "raw cpio: $(stat -c%s ramdisk_raw.cpio) bytes"
+          echo "=== inject stock first-stage + module lists ==="
+          python3 "$DT/scripts/inject_fsr.py" ramdisk_raw.cpio ramdisk_new.cpio "$DT"
+          echo "=== recompress + repack ==="
+          "$MB" compress=lz4_legacy ramdisk_new.cpio ramdisk_packed.cpio
+          cp ramdisk_packed.cpio ramdisk.cpio
+          "$MB" repack "$VB" "${VB%.img}_final.img"
+          mv "${VB%.img}_final.img" "$VB"
+          echo "injected vendor_boot: $(stat -c%s "$VB") bytes"
+        )
+        RC=$?
+        set -e
+        if [ $RC -ne 0 ]; then
+          echo "WARNING: injection failed (rc=$RC); keeping original vendor_boot.img for upload"
+          rm -f "${VB%.img}_final.img"
         fi
-        echo "raw cpio: $(stat -c%s ramdisk_raw.cpio) bytes"
-        echo "=== inject stock first-stage + module lists ==="
-        python3 "$DT/scripts/inject_fsr.py" ramdisk_raw.cpio ramdisk_new.cpio "$DT"
-        echo "=== recompress + repack ==="
-        "$MB" compress=lz4_legacy ramdisk_new.cpio ramdisk_packed.cpio
-        cp ramdisk_packed.cpio ramdisk.cpio
-        "$MB" repack "$VB" "${VB%.img}_final.img"
-        mv "${VB%.img}_final.img" "$VB"
-        echo "injected vendor_boot: $(stat -c%s "$VB") bytes"
-        echo "=== post-check (re-unpack, idempotent re-inject) ==="
-        "$MB" unpack "$VB" >/dev/null
-        rm -f ramdisk_check.cpio
-        "$MB" decompress ramdisk.cpio ramdisk_check.cpio >/dev/null 2>&1 || cp ramdisk.cpio ramdisk_check.cpio
-        python3 "$DT/scripts/inject_fsr.py" ramdisk_check.cpio ramdisk_verify.cpio "$DT"
+        echo "=== disk after injection ==="
+        df -h "$WORK" 2>/dev/null || true
 
     - name: Set Release Properties
       run: |

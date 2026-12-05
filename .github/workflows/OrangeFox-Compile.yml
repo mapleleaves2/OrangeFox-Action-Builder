@@ -102,6 +102,22 @@ jobs:
         max-size: "2G"
         create-symlink: true
 
+    # ccache cannot accelerate rustc. A12 builds compile hundreds of rust
+    # crates (libcore, keystore2 deps...) at 10-60s each, which is the real
+    # 28%->84% bottleneck. Cache the soong rust intermediates outside out/ so
+    # the mandatory `rm -rf out` does not destroy them, then restore before
+    # mka and refresh after. Unique key per run + restore-keys prefix so a
+    # hit is restored and a fresh snapshot is always saved.
+    - name: Restore rust intermediates cache
+      id: rust-cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.workspace }}/.rust-intermediates-cache
+        key: ofox-rust-${{ inputs.MANIFEST_BRANCH }}-${{ inputs.DEVICE_NAME }}-${{ github.run_id }}
+        restore-keys: |
+          ofox-rust-${{ inputs.MANIFEST_BRANCH }}-${{ inputs.DEVICE_NAME }}-
+          ofox-rust-${{ inputs.MANIFEST_BRANCH }}-
+
     - name: Setup zram
       run: |
         sudo modprobe zram
@@ -218,10 +234,57 @@ jobs:
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
         set -e
+
+        # lunch sets env; the workflow deliberately rm -rf out before mka.
         if [[ ${{ inputs.MANIFEST_BRANCH }} == '14.1' ]]; then
-        lunch twrp_${{ inputs.DEVICE_NAME }}-ap2a-eng && rm -rf out && mka adbd ${{ inputs.BUILD_TARGET }}image
+        lunch twrp_${{ inputs.DEVICE_NAME }}-ap2a-eng
         else
-        lunch twrp_${{ inputs.DEVICE_NAME }}-eng && rm -rf out && mka adbd ${{ inputs.BUILD_TARGET }}image
+        lunch twrp_${{ inputs.DEVICE_NAME }}-eng
+        fi
+        rm -rf out
+
+        # --- restore rust intermediates (ccache does not cover rustc) -------
+        # AFTER rm -rf out, BEFORE mka. Cache lives outside out/ so the
+        # mandatory wipe cannot destroy it. Restored outputs get a fresh
+        # mtime so ninja treats them as up-to-date when inputs are unchanged;
+        # any changed crate still recompiles from source.
+        RUST_CACHE="${GITHUB_WORKSPACE}/.rust-intermediates-cache"
+        RUST_DST="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/out/soong/.intermediates/external/rust"
+        NINJA_LOG="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/out/.ninja_log"
+        if [[ -d "$RUST_CACHE" ]]; then
+          echo "=== restoring cached rust intermediates ==="
+          du -sh "$RUST_CACHE" 2>/dev/null || true
+          if [[ -d "$RUST_CACHE/rust" ]]; then
+            mkdir -p "$(dirname "$RUST_DST")"
+            cp -a "$RUST_CACHE/rust" "$RUST_DST"
+            find "$RUST_DST" -exec touch {} + 2>/dev/null || true
+          fi
+          # ninja needs the command-hash log too: without it every rust
+          # command is considered dirty and recompiles despite fresh outputs.
+          if [[ -f "$RUST_CACHE/.ninja_log" ]]; then
+            mkdir -p "$(dirname "$NINJA_LOG")"
+            cp "$RUST_CACHE/.ninja_log" "$NINJA_LOG"
+          fi
+        else
+          echo "=== no rust cache hit, full rust build ==="
+        fi
+
+        mka adbd ${{ inputs.BUILD_TARGET }}image
+
+        # --- refresh cache from what mka just produced --------------------
+        # actions/cache saves RUST_CACHE in the post-job phase. Key is unique
+        # per run so a fresh snapshot is always uploaded; restore-keys prefix
+        # pulls the most recent one next time.
+        echo "=== refreshing rust intermediates cache ==="
+        rm -rf "$RUST_CACHE"
+        mkdir -p "$RUST_CACHE"
+        if [[ -d "$RUST_DST" ]]; then
+          cp -a "$RUST_DST" "$RUST_CACHE/rust"
+          du -sh "$RUST_CACHE/rust" 2>/dev/null || true
+        fi
+        if [[ -f "$NINJA_LOG" ]]; then
+          cp "$NINJA_LOG" "$RUST_CACHE/.ninja_log"
+          echo "ninja log saved: $(wc -l < "$RUST_CACHE/.ninja_log") lines"
         fi
 
     - name: Set Release Properties

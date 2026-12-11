@@ -177,6 +177,18 @@ jobs:
         git am wlan2.patch
         fi
 
+    # Bring the TEE stack (vendor erofs + mcDriverDaemon + keymint/gatekeeper/
+    # keystore2) up BEFORE FBE decryption. Cannot be done in init rc: vendor is
+    # a logical partition whose dm-4 is created by recovery's Process_Fstab(),
+    # which runs AFTER init's on post-fs. Must run AFTER the merge above.
+    - name: Apply early-TEE decryption patch
+      if: inputs.MANIFEST_BRANCH == '12.1'
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery
+        curl -L --retry 3 "https://raw.githubusercontent.com/mapleleaves2/IQOO-Z8-FoxRecovery/main/patches/tee_early_start.patch" -O
+        git apply tee_early_start.patch || { echo "early-TEE patch failed to apply"; exit 1; }
+        echo "early-TEE patch applied"
+
     - name: Add WLAN support For 14.1 Branch
       if: inputs.MANIFEST_BRANCH == '14.1' && inputs.ADD_WLAN_SUPPORT
       run: |

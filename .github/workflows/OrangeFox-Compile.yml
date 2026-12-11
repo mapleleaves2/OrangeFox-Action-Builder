@@ -147,13 +147,20 @@ jobs:
         mv ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery-ofrp
         # The first high-parallel sync (orangefox_sync.sh) can leave a project
         # worktree in a detached/mid-checkout state. Re-syncing after the
-        # manifest edits then fails with "unsupported checkout state" (seen
-        # on system/update_engine). --force-sync + a targeted clean retry is
-        # enough; the earlier successful run proves the tree itself is fine.
-        repo sync --force-sync -j4 || {
-          echo "=== repo sync failed, cleaning broken checkout and retrying -j1 ==="
-          rm -rf system/update_engine
-          repo sync --force-sync -j1 --fail-fast
+        # manifest edits then fails with "unsupported checkout state".
+        # --force-checkout is repo's dedicated fix for a mid-merge/dirty
+        # checkout; --force-sync overwrites local state. Keep a retry that
+        # deletes every reported bad project so repo re-clones them clean.
+        repo sync --force-sync --force-checkout -j4 || {
+          echo "=== repo sync failed, cleaning broken checkouts and retrying -j1 ==="
+          rm -rf system/update_engine system/vold external/zstd
+          repo sync --force-sync --force-checkout -j1 --fail-fast || {
+            echo "=== second failure, prune .git of bad projects and resync ==="
+            for p in system/update_engine system/vold external/zstd; do
+              rm -rf "$p"
+            done
+            repo sync --force-sync --force-checkout -j1
+          }
         }
         mv ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery-ofrp ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bootable/recovery
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ inputs.MANIFEST_BRANCH }}/bionic/
